@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Edit CSV - Sales Analytics</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+  body { background: #f1f3f6; font-family: 'Segoe UI', sans-serif; color: #263238; }
+  .navbar { background: #185FA5 !important; }
+  .toolbar { background: white; border-radius: 10px; padding: 14px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.05); }
+  .editor-shell { background: white; border-radius: 10px; overflow: hidden;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.05); }
+  .table-wrap { overflow: auto; max-height: calc(100vh - 255px); min-height: 420px; }
+  table { min-width: 860px; }
+  th { position: sticky; top: 0; z-index: 2; background: #E6F1FB !important;
+    color: #185FA5; font-size: 13px; white-space: nowrap; }
+  td, th { vertical-align: middle; }
+  .row-number { width: 54px; min-width: 54px; text-align: center; background: #f8fafc !important;
+    color: #667085; font-size: 12px; font-weight: 600; }
+  .cell-input, .header-input { border: 1px solid transparent; border-radius: 6px;
+    background: transparent; min-width: 150px; width: 100%; padding: 7px 8px; }
+  .cell-input:focus, .header-input:focus { outline: none; border-color: #378ADD;
+    background: white; box-shadow: 0 0 0 3px rgba(55,138,221,0.12); }
+  .header-input { font-weight: 700; color: #185FA5; }
+  .btn-primary { background: #185FA5; border: none; }
+  .btn-primary:hover { background: #0C447C; }
+  .btn-success { background: #1D9E75; border: none; }
+  .btn-success:hover { background: #0F6E56; }
+  .status { min-height: 28px; font-size: 14px; }
+  .danger-cell { width: 48px; min-width: 48px; text-align: center; }
+  .csv-textarea { min-height: 230px; font-family: Consolas, monospace; font-size: 13px; }
+  @media (max-width: 768px) {
+    .table-wrap { max-height: none; }
+    .toolbar .btn, .toolbar .form-control { width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="navbar navbar-dark px-4 py-3">
+  <span class="navbar-brand fw-bold">Sales CSV Editor</span>
+  <div>
+    <a href="{{ url_for('dashboard') }}" class="btn btn-outline-light btn-sm me-2">Dashboard</a>
+    <a href="{{ url_for('export_csv') }}" class="btn btn-success btn-sm text-white">Export CSV</a>
+  </div>
+</nav>
+
+<div class="container-fluid py-4 px-4">
+  <div class="toolbar mb-3">
+    <div class="row g-2 align-items-center">
+      <div class="col-lg-auto col-md-3">
+        <button class="btn btn-primary btn-sm" id="addRowBtn">Add Row</button>
+      </div>
+      <div class="col-lg-auto col-md-3">
+        <button class="btn btn-outline-primary btn-sm" id="addColumnBtn">Add Column</button>
+      </div>
+      <div class="col-lg-auto col-md-3">
+        <button class="btn btn-outline-secondary btn-sm" id="importBtn" data-bs-toggle="modal" data-bs-target="#importModal">Paste CSV</button>
+      </div>
+      <div class="col-lg-auto col-md-3">
+        <label class="btn btn-outline-secondary btn-sm mb-0 w-100">
+          Import File
+          <input type="file" id="fileInput" accept=".csv" hidden>
+        </label>
+      </div>
+      <div class="col-lg"></div>
+      <div class="col-lg-auto col-md-6">
+        <button class="btn btn-outline-secondary btn-sm" id="reloadBtn">Reload</button>
+      </div>
+      <div class="col-lg-auto col-md-6">
+        <button class="btn btn-success btn-sm px-4" id="saveBtn">Save CSV</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="status" class="status mb-2"></div>
+
+  <div class="editor-shell">
+    <div class="table-wrap">
+      <table class="table table-bordered table-hover mb-0" id="csvTable"></table>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="importModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Paste CSV Data</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <textarea id="csvText" class="form-control csv-textarea" placeholder="Date,Product,Region,Sales,Revenue"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="applyCsvBtn">Use This CSV</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+  let columns = JSON.parse('{{ columns | tojson | safe }}');
+  let rows = JSON.parse('{{ rows | tojson | safe }}');
+
+  const table = document.getElementById('csvTable');
+  const statusBox = document.getElementById('status');
+
+  function setStatus(message, type = 'secondary') {
+    statusBox.innerHTML = message ? `<div class="alert alert-${type} py-1 px-2 mb-0">${message}</div>` : '';
+  }
+
+  function blankRow() {
+    return columns.reduce((row, column) => {
+      row[column] = '';
+      return row;
+    }, {});
+  }
+
+  function syncFromDom() {
+    const headerInputs = table.querySelectorAll('thead .header-input');
+    const nextColumns = Array.from(headerInputs).map(input => input.value.trim()).filter(Boolean);
+
+    if (nextColumns.length !== headerInputs.length) {
+      throw new Error('Column names cannot be empty.');
+    }
+    if (new Set(nextColumns).size !== nextColumns.length) {
+      throw new Error('Column names must be unique.');
+    }
+
+    const nextRows = Array.from(table.querySelectorAll('tbody tr')).map(tr => {
+      const row = {};
+      tr.querySelectorAll('.cell-input').forEach((input, index) => {
+        row[nextColumns[index]] = input.value;
+      });
+      return row;
+    });
+
+    columns = nextColumns;
+    rows = nextRows;
+  }
+
+  function renderTable() {
+    if (!columns.length) {
+      columns = ['Date', 'Product', 'Region', 'Sales', 'Revenue'];
+    }
+
+    table.innerHTML = '';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    headRow.innerHTML = '<th class="row-number">#</th>';
+
+    columns.forEach((column, index) => {
+      const th = document.createElement('th');
+      th.innerHTML = `
+        <div class="d-flex gap-1 align-items-center">
+          <input class="header-input" value="${escapeHtml(column)}" data-index="${index}">
+          <button class="btn btn-sm btn-outline-danger" type="button" data-delete-column="${index}">x</button>
+        </div>`;
+      headRow.appendChild(th);
+    });
+
+    headRow.innerHTML += '<th class="danger-cell">Del</th>';
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    rows.forEach((row, rowIndex) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td class="row-number">${rowIndex + 1}</td>`;
+      columns.forEach(column => {
+        const td = document.createElement('td');
+        const input = document.createElement('input');
+        input.className = 'cell-input';
+        input.value = row[column] ?? '';
+        td.appendChild(input);
+        tr.appendChild(td);
+      });
+      const action = document.createElement('td');
+      action.className = 'danger-cell';
+      action.innerHTML = `<button class="btn btn-sm btn-outline-danger" type="button" data-delete-row="${rowIndex}">x</button>`;
+      tr.appendChild(action);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, char => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#039;'
+    }[char]));
+  }
+
+  function parseCsv(text) {
+    const result = [];
+    let row = [];
+    let cell = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i += 1) {
+      const char = text[i];
+      const next = text[i + 1];
+
+      if (char === '"' && inQuotes && next === '"') {
+        cell += '"';
+        i += 1;
+      } else if (char === '"') {
+        inQuotes = !inQuotes;
+      } else if (char === ',' && !inQuotes) {
+        row.push(cell);
+        cell = '';
+      } else if ((char === '\n' || char === '\r') && !inQuotes) {
+        if (char === '\r' && next === '\n') i += 1;
+        row.push(cell);
+        if (row.some(value => value !== '')) result.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += char;
+      }
+    }
+
+    row.push(cell);
+    if (row.some(value => value !== '')) result.push(row);
+    return result;
+  }
+
+  function applyCsvText(text) {
+    const parsed = parseCsv(text.trim());
+    if (!parsed.length) {
+      setStatus('No CSV data found.', 'danger');
+      return;
+    }
+
+    columns = parsed[0].map((value, index) => value.trim() || `Column ${index + 1}`);
+    rows = parsed.slice(1).map(values => {
+      const row = {};
+      columns.forEach((column, index) => {
+        row[column] = values[index] ?? '';
+      });
+      return row;
+    });
+    renderTable();
+    setStatus(`Loaded ${rows.length} rows from CSV. Click Save CSV to keep changes.`, 'info');
+  }
+
+  document.getElementById('addRowBtn').addEventListener('click', () => {
+    try { syncFromDom(); } catch (error) { setStatus(error.message, 'danger'); return; }
+    rows.push(blankRow());
+    renderTable();
+  });
+
+  document.getElementById('addColumnBtn').addEventListener('click', () => {
+    try { syncFromDom(); } catch (error) { setStatus(error.message, 'danger'); return; }
+    let columnName = `Column ${columns.length + 1}`;
+    let counter = columns.length + 1;
+    while (columns.includes(columnName)) {
+      counter += 1;
+      columnName = `Column ${counter}`;
+    }
+    columns.push(columnName);
+    rows.forEach(row => { row[columnName] = ''; });
+    renderTable();
+  });
+
+  document.getElementById('reloadBtn').addEventListener('click', async () => {
+    const res = await fetch('{{ url_for('csv_data') }}');
+    const data = await res.json();
+    columns = data.columns;
+    rows = data.rows;
+    renderTable();
+    setStatus('Reloaded the current saved CSV.', 'secondary');
+  });
+
+  document.getElementById('saveBtn').addEventListener('click', async () => {
+    try {
+      syncFromDom();
+    } catch (error) {
+      setStatus(error.message, 'danger');
+      return;
+    }
+
+    const res = await fetch('{{ url_for('csv_data') }}', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({columns, rows})
+    });
+    const data = await res.json();
+    if (data.success) {
+      setStatus(`Saved ${data.rows} rows and ${data.columns} columns.`, 'success');
+    } else {
+      setStatus(data.error || 'Could not save CSV.', 'danger');
+    }
+  });
+
+  document.getElementById('applyCsvBtn').addEventListener('click', () => {
+    applyCsvText(document.getElementById('csvText').value);
+    bootstrap.Modal.getInstance(document.getElementById('importModal')).hide();
+  });
+
+  document.getElementById('fileInput').addEventListener('change', event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => applyCsvText(reader.result);
+    reader.readAsText(file);
+    event.target.value = '';
+  });
+
+  table.addEventListener('click', event => {
+    const rowIndex = event.target.dataset.deleteRow;
+    const columnIndex = event.target.dataset.deleteColumn;
+
+    if (rowIndex !== undefined) {
+      try { syncFromDom(); } catch (error) { setStatus(error.message, 'danger'); return; }
+      rows.splice(Number(rowIndex), 1);
+      renderTable();
+    }
+
+    if (columnIndex !== undefined) {
+      try { syncFromDom(); } catch (error) { setStatus(error.message, 'danger'); return; }
+      if (columns.length === 1) {
+        setStatus('At least one column is required.', 'danger');
+        return;
+      }
+      const [removed] = columns.splice(Number(columnIndex), 1);
+      rows.forEach(row => { delete row[removed]; });
+      renderTable();
+    }
+  });
+
+  renderTable();
+</script>
+</body>
+</html>
